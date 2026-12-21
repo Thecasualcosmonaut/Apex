@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.apex
+*.stp
+*.log
+*.csv
+*.bak
+*.ini
+.env*
+.venv/
+build/
+dist/
+*.spec
