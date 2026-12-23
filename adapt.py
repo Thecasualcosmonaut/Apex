@@ -21,14 +21,14 @@ class Segments:
         self.current=None
     def split(self):
         self.current=None
-    def feed(self,f,dt,a,b,slip,ref):
+    def feed(self,f,dt,a,b,slip,ref,rear_ref=None):
         mode='brake' if f.front_brake>.1 else 'drive' if f.request>.4 else 'corner' if abs(f.lean)>15 else 'coast'
         load=f.front_brake if mode=='brake' else f.request
         row=self.current
         if not row or row['mode']!=mode:
             speed=max(1,hypot(f.vx,f.vz))
             row=dict(start=f.time,mode=mode,speed=f.speed,gear=f.gear,lean=abs(f.lean),load=load,
-                weather=f.weather,temp=f.track_temp,tyre=f.rear_mid,fuel=f.fuel,x=f.x,z=f.z,
+                weather=f.weather,temp=f.track_temp,tyre=f.front_mid if mode=='brake' else f.rear_mid,fuel=f.fuel,x=f.x,z=f.z,
                 ux=f.vx/speed,uz=f.vz/speed,seconds=0,peak={},hits={})
             self.rows.append(row);self.current=row
         row['seconds']+=dt
@@ -38,7 +38,7 @@ class Segments:
         peaks=row['peak']
         if f.front_contact and f.rear_contact:
             for i,v in ((0,100*slip),(1,-100*slip),(11,-a),(17,ref-f.fork_mm if ref else 0),
-                        (22,-a),(23,-b),(28,abs(f.steer)),(29,-b)):
+                        (30,rear_ref-f.shock_mm if rear_ref else 0),(22,-a),(23,-b),(28,abs(f.steer)),(29,-b)):
                 if i==11 and row['seconds']>.38:continue
                 peaks[i]=max(peaks.get(i,0.),v)
         return row
@@ -48,12 +48,13 @@ def ratio(e):
     i=e['index']
     if i in (4,5):return 1+e['peak']/(10 if i==4 else 5)
     if i==2:return e['duration']/.30
-    floor={0:11.5,1:10,6:6,7:3,8:7.8,9:3.9,11:130,16:11.5,17:55,22:95,23:65,24:30,28:.7,29:80,30:20}.get(i)
+    floor=e.get('trigger') or {0:11.5,1:10,6:6,7:3,8:7.8,9:3.9,11:130,16:11.5,17:55,22:95,23:65,24:30,28:.7,29:80,30:20}.get(i)
     return e['peak']/floor if floor else 1.
 
 def refine(f,events,rows):
     i=f['issue']
     thresholds={0:11.5,1:10,2:.3,6:6,7:3,8:7.8,9:3.9,11:130,16:11.5,17:55,22:95,23:65,24:30,28:.7,29:80,30:20}
+    if i in (17,30) and events:thresholds[i]=median(e.get('trigger',thresholds[i]) for e in events)
     if i in thresholds:
         v=median(e['duration'] if i==2 else e['peak'] for e in events)
         f['chart']=['trigger',v,thresholds[i],None,'']
@@ -78,7 +79,7 @@ def refine(f,events,rows):
     if len(clean)>=3 and values:
         center=median(clean)
         mad=median(abs(x-center) for x in clean)
-        unit={0:'%',1:'%',17:' mm',28:'°'}.get(i,' mm/s')
+        unit={0:'%',1:'%',17:' mm',30:' mm',28:'°'}.get(i,' mm/s')
         f['reference']+=f"   ·   Peak medians {median(values):.1f} vs {center:.1f}{unit} clean (MAD {mad:.1f})"
         if 'chart' in f:f['chart'][3:]=[center,unit]
         unusual=median(values)>center+max(3*mad,.2*abs(center),.01)
@@ -96,7 +97,15 @@ def refine(f,events,rows):
         return
     severity=median(ratio(e) for e in events if e.get('episode') in {b['start'] for b in hit})
     f['severity']=severity
-    f['score']=n*min(2,severity)*(1.25 if unusual else 1)
+    # Penalize small samples and normalize by opportunities. One affected
+    # phase is one vote regardless of event count or telemetry rate.
+    from math import sqrt
+    total=len(peers)
+    p=n/total
+    z=1.645
+    lower=(p+z*z/(2*total)-z*sqrt(p*(1-p)/total+z*z/(4*total**2)))/(1+z*z/total)
+    f['opportunities']=total
+    f['score']=lower*min(2,severity)*(1.25 if unusual else 1)
     f['confidence']='Moderate' if n>=2 else 'Low'
     f['auto']=f['auto'] and n>=2
     f['size']=1

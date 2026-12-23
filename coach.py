@@ -14,24 +14,34 @@ class Profile:
         self.bands={}
         self.zones=[[Counter() for _ in range(3)] for _ in range(2)]
         self.heat=[[0.,0.,0.,None,0.,0.] for _ in range(2)]
+        from benchmark import CHART
+        self.ranges=[{t:[0.,0.,0.,None,0.,0.] for t in (*table.values(),None)} for table in CHART]
         self.end=None
     def take(self,f,dt,old,step,a,b,slip,known,targets):
         if f.speed<15 or not f.front_contact or not f.rear_contact:return
         gap=self.end is None or abs(f.time-self.end)>.001
         self.end=f.time+dt
         for i,vs in enumerate(((f.front_left,f.front_mid,f.front_right),(f.rear_left,f.rear_mid,f.rear_right))):
-            h=self.heat[i]
-            if not all(0<v<250 for v in vs):h[1]=0;continue
+            # Six constant-sized accumulators per wheel allow late setup
+            # discovery without storing a temperature trace.
+            bank=self.ranges[i]
+            if targets[i] not in bank:bank[targets[i]]=[0.,0.,0.,None,0.,0.]
+            self.heat[i]=bank[targets[i]]
+            if not all(0<v<250 for v in vs):
+                for h in bank.values():h[1]=0
+                continue
             for hist,x in zip(self.zones[i],vs):hist[round(x)]+=dt
-            h[0]+=dt
-            if not targets[i]:continue
-            if gap:h[1]=0
-            if abs(round(median(vs))-targets[i])<=5:
-                h[1]+=dt;h[2]=max(h[2],h[1])
-                if h[3] is None and h[1]>=2-1e-7:h[3]=h[0]-h[1]
-                if h[3] is not None:h[4]+=dt
-            else:h[1]=0
-            if h[3] is not None:h[5]+=dt
+            temp=round(median(vs))
+            for target,h in bank.items():
+                h[0]+=dt
+                if not target:continue
+                if gap:h[1]=0
+                if abs(temp-target)<=5:
+                    h[1]+=dt;h[2]=max(h[2],h[1])
+                    if h[3] is None and h[1]>=2-1e-7:h[3]=h[0]-h[1]
+                    if h[3] is not None:h[4]+=dt
+                else:h[1]=0
+                if h[3] is not None:h[5]+=dt
         def add(name,x):self.style[name][round(x)]+=dt
         if abs(f.lean)>15:add('Corner lean',abs(f.lean))
         braking=f.front_brake>.1
@@ -57,11 +67,22 @@ def summarize(rec,r):
     p=road.profile
     style={name:(pct(h),pct(h,.9)) for name,h in p.style.items() if sum(h.values())>=.5}
     bands={k:[pct(h) for h in row] for k,row in p.bands.items() if sum(row[0].values())>=1}
+    thermal=thermal_lines(r,p.ranges,p.zones)
+    recovery=[]
+    for i,d in enumerate(road.dampers):
+        n=('Fork','Shock')[i]
+        packing=sum(e['index']==6+i for e in r['events'])
+        if d.recovery:
+            recovery.append(f"{n}   ·   90% return {1000*median(v[1] for v in d.recovery):.0f} ms over {len(d.recovery)} cycles   ·   {packing} packing events")
+        elif packing:recovery.append(f'{n}   ·   {packing} packing events')
+    r['coach']=dict(style=style,bands=bands,thermal=thermal,recovery=recovery)
+    sections(r)
+def thermal_lines(r,ranges,zone_hist):
     thermal=[];balance=r['balance']
     for i,(n,state,detail,share) in enumerate(balance['tires']):
-        total,_,longest,first,held,after=p.heat[i]
+        total,_,longest,first,held,after=ranges[i].get(balance['targets'][i],ranges[i][None])
         if not total:continue
-        zones=' / '.join(str(pct(h)) for h in p.zones[i])
+        zones=' / '.join(str(pct(h)) for h in zone_hist[i])
         thermal.append(f'*{n}   ·   Left / center / right   {zones} °C')
         target=balance['targets'][i]
         if not target:continue
@@ -72,15 +93,7 @@ def summarize(rec,r):
             if temps:
                 cold=sum(x<target-5 for x in temps);warm=sum(abs(x-target)<=5 for x in temps)
                 thermal.append(f'Drive slip onset   ·   {cold} cold   /   {warm} in range   /   {len(temps)-cold-warm} hot')
-    recovery=[]
-    for i,d in enumerate(road.dampers):
-        n=('Fork','Shock')[i]
-        packing=sum(e['index']==6+i for e in r['events'])
-        if d.recovery:
-            recovery.append(f"{n}   ·   90% return {1000*median(v[1] for v in d.recovery):.0f} ms over {len(d.recovery)} cycles   ·   {packing} packing events")
-        elif packing:recovery.append(f'{n}   ·   {packing} packing events')
-    r['coach']=dict(style=style,bands=bands,thermal=thermal,recovery=recovery)
-    sections(r)
+    return thermal
 
 def sample(row,f,dt,old,flags):
     if not row:return

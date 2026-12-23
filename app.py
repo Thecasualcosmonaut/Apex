@@ -50,7 +50,7 @@ HELP={
 'Incidents':'Hotspots group nearby incidents across laps. Numbers show frequency rank, not turn number. Select an area to review individual events. Brake and throttle show median time from section entry to cross 10% and 40%. MAD measures variation. Section summaries use complete filtered passes. Prior time differences use paired clean laps only.',
 'Run settings':'Tune suggests changes. Export .stp is a separate, manual action. A/B compares two setups. Fork and shock limits are calibrated minimum lengths in mm, not total travel.',
 'Rider sag':'Enter garage readings with Rider checked, in mm, before each run. Apex keeps the first recorded value as reference and flags drift of 2 mm or more. Recheck after spring or preload changes.',
-'Tires':'Blank uses 95 °C front and 115 °C rear for the BSB BMW, assuming SC1 / SCX. Enter targets for other tires. Reached means at least 2 continuous seconds within ±5 °C, using the median of three tread zones. This is a review threshold, not a compound specification.'}
+'Tires':'Auto reads the matched BSB23 BMW setup. Without a file it checks setup name tags like F-SC1 R-SC0. Unsaved tire swaps require a manual selection. A numeric target overrides the chart. Reached means at least 2 continuous seconds within ±5 °C, using the median of three tread zones. This is a review threshold, not a compound specification.'}
 def helpdot(parent,topic,side='left'):
     c=tk.Canvas(parent,width=19,height=19,bg=parent['bg'],highlightthickness=0,cursor='hand2',takefocus=1)
     c.create_oval(1,1,17,17,outline=MUTE)
@@ -70,7 +70,7 @@ def helpdot(parent,topic,side='left'):
 
 class App:
     def __init__(self,root):
-        self.root=root;root.configure(bg=BG);root.title('Apex 3.0 Preview 2   /   GP Bikes')
+        self.root=root;root.configure(bg=BG);root.title('Apex 3.0 Preview 6   /   GP Bikes')
         self.icon=tk.PhotoImage(data=brand.ICON)
         root.iconphoto(True,self.icon)
         self.nextpaint=0;self.lap_audit=[]
@@ -80,7 +80,7 @@ class App:
         self.finder=Finder();self.manual=None;self.active_key=None
         self.path='';self.alt='';self.mode='Tune';self.profile='';self.cap=3
         self.roads='';self.ends=['',''];self.reverse=False
-        self.planned=0;self.inputs=['']*4;self.expanded=set()
+        self.compounds=['Auto','Auto'];self.planned=0;self.inputs=['']*4;self.expanded=set()
         self.reset()
         outer=tk.Frame(root,bg=BG);outer.pack(fill='both',expand=True,padx=21,pady=13)
         self.header=h=row(outer);h.pack_configure(pady=(0,9))
@@ -201,12 +201,12 @@ class App:
         if self.review:visible+=['Incidents','Trends']
         elif self.sock and not self.rec:visible+=['Channels']
         if self.tab not in visible:visible.append(self.tab)
-        key=(tuple(visible),bool(self.proposal or self.pending),bool(self.review),bool(self.rec),self.tab,bool(self.sock))
+        key=(tuple(visible),bool(self.proposal or self.pending),bool(self.review),bool(self.rec),self.tab,bool(self.sock),bool(self.manual))
         if key==getattr(self,'navkey',None):return
         self.navkey=key
         self.tools.entryconfigure(4,label='Stop listening' if self.sock else 'Start listening')
         for i in (0,2,4):self.tools.entryconfigure(i,state='disabled' if self.rec else 'normal')
-        self.tools.entryconfigure(7,state='normal' if self.rec or self.review else 'disabled')
+        self.tools.entryconfigure(7,state='normal' if self.rec or self.review or self.manual else 'disabled')
         self.tools.entryconfigure(8,state='normal' if self.review else 'disabled')
         if self.tab=='Channels' or (self.sock and not self.review):
             self.status.pack(after=self.header,fill='x',pady=(0,7))
@@ -268,9 +268,12 @@ class App:
         else:self.pages.pop('Channels',None)
         for child in self.box.winfo_children():child.destroy()
         self.box.config(state='normal',cursor='arrow');self.box.delete('1.0','end')
+        if name=='Balance' and not self.rec and not self.review:
+            self.pages[name]=(['#Setup tires','~'+self.manual[0].name]+garage.tire_rows(self.manual[1])+
+                ['~Targets come from the saved setup. Ride to measure tread temperatures.'] if self.manual else ['#Load a setup to inspect tires.'])
         if name=='Garage':
             try:
-                data=self.review[0].base if self.review and not self.review[0].conflict else read_setup(self.path) if self.path and not self.review else None
+                data=self.review[0].base if self.review and not self.review[0].conflict else self.manual[1] if self.manual and not self.review and not self.rec else read_setup(self.path) if self.path and not self.review else None
                 self.pages[name]=garage.overview(data,bike(data)) if data else ['#Waiting for a saved live setup.']
             except Exception as ex:self.pages[name]=['#Setup unavailable',str(ex)]
             if self.review and 'guide' in self.review[1]:self.pages[name]=adviser.view(self.review[1])+self.pages[name]
@@ -319,8 +322,11 @@ class App:
         if self.rec:return
         if self.sock:
             self.sock.close();self.sock=None;self.reset();self.tools.entryconfigure(4,label='Start listening')
-            self.finder=Finder();self.active_key=None;self.path=self.profile='';self.manual=None
-            if not self.restored:self.file.config(text='Auto-detect setup',fg=MUTE)
+            self.finder=Finder();self.active_key=None
+            if not self.manual:
+                self.path=self.profile=''
+                if not self.restored:self.file.config(text='Auto-detect setup',fg=MUTE)
+            else:self.file.config(text=self.manual[0].name,fg=MUTE)
             self.line.config(text='Listener stopped.')
             if self.tab=='Channels' and not self.review:self.display('Overview')
             self.navigation();return
@@ -348,7 +354,9 @@ class App:
                 self.file.config(text=leaf(setup) or 'Waiting for live setup',fg=MUTE)
             return
         if rec and rec.base:
-            self.file.config(text='Live  ·  '+rec.path.name,fg=LIME)
+            from benchmark import tires
+            pair=' / '.join(t or '?' for t,_ in tires(rec))
+            self.file.config(text='Live  ·  '+rec.path.name+'    '+pair,fg=LIME)
             return
         old=self.path
         if not rec and self.active_key and self.active_key!=key:
@@ -379,8 +387,8 @@ class App:
             data=read_setup(p);self.profile=bike(data);self.manual=(Path(p),data)
         except Exception as e:mb.showerror('Setup',str(e));return
         self.path=p;self.review=None;self.restored=False
+        self.file.config(text=Path(p).name,fg=MUTE)
         self.map.load([],[],{});self.signs={};self.intro();self.display("Garage")
-        self.file.config(text=Path(p).name)
         self.drop()
     def drop(self):
         self.pending=None;self.matchbtn.pack_forget()
@@ -428,7 +436,7 @@ class App:
             self.index=index;self.net=rec.net;self.compare=state['comparison']
             self.roads,self.ends,self.reverse,self.cap=roads,ends,reverse,cap
             self.planned=settings.get('planned',0)
-            self.inputs=['','']+settings.get('targets',['',''])
+            self.inputs=['']*4;self.compounds=['Auto','Auto']
             self.mode='Tune';self.alt=''
             self.restored=True
             self.manual=None;self.profile=rec.model;self.path=''
@@ -485,7 +493,14 @@ class App:
             for j,n in enumerate(('Front','Rear')):
                 label(h,n+' '+unit,9,MUTE).pack(side='left',padx=7)
                 entry(h,fields[idx+j],6).pack(side='left',ipady=3)
-        label(outer,'Sag applies to the next run. Blank tire targets use the BSB BMW preset when applicable.',9,MUTE).pack(anchor='w')
+        from benchmark import CHART
+        h=row(outer,pad=4)
+        label(h,'BSB tires',10,INK,True).pack(side='left')
+        choices=[tk.StringVar(value=v) for v in self.compounds]
+        for i,n in enumerate(('Front','Rear')):
+            label(h,n,9,MUTE).pack(side='left',padx=7)
+            ttk.Combobox(h,textvariable=choices[i],values=['Auto',*CHART[i]],state='readonly',width=14).pack(side='left')
+        label(outer,'Auto reads the saved BSB23 BMW setup. Manual selections and °C apply to one run.',9,MUTE).pack(anchor='w')
         label(outer,'Garage direction',11,LIME,True).pack(anchor='w',pady=(12,2))
         label(outer,'Apex can try up to three settings, one to three steps each.',9,MUTE).pack(anchor='w')
         rev=tk.BooleanVar(value=self.reverse)
@@ -501,7 +516,10 @@ class App:
                 laps=int(planned.get().strip() or '0')
                 if not 0<=laps<=999:raise ValueError('Check planned laps.')
                 self.planned=laps
+                self.compounds=[v.get() for v in choices]
                 self.inputs=values
+                for i,v in enumerate(choices):
+                    if v.get()!='Auto' and v.get() not in CHART[i]:raise ValueError('Invalid tire selection.')
                 self.roads=roads;self.ends=ends;self.cap=cap.get()
                 self.mode=mode.get();self.alt=alt.get();self.reverse=rev.get()
                 w.destroy()
@@ -513,6 +531,7 @@ class App:
         self.navkey=None
     def clear(self):
         self.lap_audit=[];self.expanded.clear()
+        self.compounds=['Auto','Auto'];self.inputs=['']*4
         self.rec=None;self.drop();self.review=None;self.restored=False;self.notice_until=0;self.index=performance.Index();self.net=Selector();self.learning=None;self.compare.clear()
         self.map.load([],[],{});self.signs={}
         if not self.path:self.file.config(text='Auto-detect setup',fg=MUTE)
@@ -540,7 +559,8 @@ class App:
             self.rec.planned=self.planned
             self.rec.sag=parse_limits(self.inputs[:2])
             self.rec.targets=parse_limits(self.inputs[2:]) if any(self.inputs[2:]) else None
-            self.inputs[:2]=['','']
+            self.rec.compounds=self.compounds;self.compounds=['Auto','Auto']
+            self.inputs=['']*4
         except Exception as e:mb.showerror('Start run',str(e));return
         self.review=None;self.restored=False;self.drop();self.lock(True)
         for m in self.metrics:m.config(text='—')
@@ -663,6 +683,7 @@ class App:
             alias=filename(Path(p).name)!=rec.reported_setup
             if alias and not mb.askyesno('Confirm setup',f"GP Bikes reported {rec.live_name or 'no setup name'}.\nUse {Path(p).name} as the setup you rode?"):return
             rec.match(p,allow_alias=alias)
+            insights.matched_tires(rec,r)
             r.pop('checkpoint',None)
             rec.propose(r)
             self.path=p;self.profile=rec.model;self.manual=(rec.path,rec.base);self.file.config(text=rec.path.name)
@@ -790,6 +811,8 @@ class App:
                 if not decisions:lines.append('*'+insights.tireline(r))
                 if any(f.get('pair') or f['issue'] in (17,30) for f,t,v in decisions):
                     lines.append('~Check rider sag before and after this trial. See Balance.')
+            import benchmark
+            trends=benchmark.lines(r.get('rides',[]))+trends
             trends+=['#Setup performance']+assessment+r.get('lap_lines',[])
             if not decisions and not r.get('feedback') and r.get('events'):lines.append('~See Trends for lap details and Balance for chassis checks.')
             if self.restored and not self.proposal:
@@ -802,6 +825,7 @@ class App:
                 for e in r['events']:
                     advice.setdefault((e['start'],e['index']),'Telemetry only')
             self.map.load(r['lines'],r['events'],advice,r['line'],r.get('sections'),r.get('section_xy'),rec.track,len(r.get('audit',[])))
+            self.map.set_bench(r.get('rides',[]))
             if '#Setup performance' in trends:
                 pos=trends.index('#Setup performance')
                 trends=trends[:pos]+[('fold','performance','Score details',assessment),('fold','times','Lap times',r.get('lap_lines',[]))]

@@ -11,7 +11,7 @@ DATA=struct.Struct('<iffi32f i8f ii9f ii4siiiif')
 assert DATA.size==256
 from selector import Selector
 from timing import Timing
-from dynamics import Surface,LABELS,ISSUES,AVAILABLE,REASON,HINT,mad,compatible
+from dynamics import Surface,LABELS,ISSUES,AVAILABLE,REASON,HINT,mad
 def decode(packet,metadata=None):
     if len(packet)!=572 or packet[:4]!=b'GPB1': return
     _,run,t,pos,*names=HEADER.unpack_from(packet)
@@ -217,6 +217,7 @@ class Recording:
         self.closed=False
         self.lap_surfaces=set()
         self.lap_info={}
+        self.parts=[];self.compounds=["Auto","Auto"]
         self.targets=None;self.sag=[None,None]
         self.rows=0
         self.track=''
@@ -242,6 +243,8 @@ class Recording:
         if not self.confirmed or filename(path.name)!=self.reported_setup or bike_key(bike(data))!=bike_key(self.model):return
         self.path=path;self.base=data;self.model=bike(data)
         self.rejected=self.conflict=''
+        from insights import targets_for
+        self.session.targets=targets_for(self)
     def match(self,path,allow_alias=False):
         path=Path(path)
         if path.suffix.casefold()!='.stp' or (not allow_alias and filename(path.name)!=self.reported_setup):
@@ -260,6 +263,13 @@ class Recording:
         first=self.session.first
         self.rows+=1
         if self.stopped:return
+        if first and not self.trial and (not track or not self.track or track.casefold()==self.track.casefold()) and (not bike_id or not self.model or bike_id==bike_key(self.model)):
+            import benchmark
+            changed=setup and self.reported_setup and setup!=self.reported_setup
+            if benchmark.boundary(self.session.prev,f) or (changed and (self.auto or f.speed<3)):
+                benchmark.close(self)
+                self.restart()
+                first=None
         if first and first.run!=f.run:
             if self.session.moving>=5:
                 self.stopped='New outing detected. Analysis ends at the previous outing.'
@@ -302,11 +312,12 @@ class Recording:
         if not setup or not bike_id:self.inferred+=1
         normalized=f._replace(bike=self.model,setup=self.path.name if self.path else self.live_name,track=first.track if first else self.track)
         if self.session.prev and f.time-self.session.prev.time>.15:self.dirty=True
-        if not self.session.surfaces:
+        if not self.session.surfaces or not getattr(self.session,"targets",None) or setup and setup!=getattr(self,'temp_setup',''):
+            self.temp_setup=setup
             import insights
             self.session.targets=insights.targets_for(self)
             last=getattr(self,'prior',None)
-            if not self.trial and last and last['key'][:2]==(self.model,self.track):
+            if not self.trial and not self.parts and last and last['key'][:2]==(self.model,self.track):
                 self.session.ref=last.get('gates')
         if self.session.feed(normalized) and self.trial:
             self.dirty |= bool(f.crash or f.pit)
@@ -334,37 +345,59 @@ class Recording:
         times=[x/1000 for x in self.laps.values() if x]
         if not self.track or len(times)<3:return 'Need a track ID and three complete clean laps.'
         med=statistics.median(times)
-        key=(self.model,self.track,frozenset((digest(self.base),digest(self.trial))),tuple(r['roads']))
-        valid=[p for p in r['passes'] if any(ms and t-ms/1000<=p['start'] and p['start']+p['window']<=t+.01 for n,(t,_) in self.lap_info.items() for ms in [self.laps[n]])]
+        key=(self.model,self.track,frozenset((digest(self.base),digest(self.trial))),tuple(r['roads']),r.get('rubber'))
+        valid=[]
+        seen=set()
+        for p in r['passes']:
+            if p['start'] in seen:continue
+            for n,(t,_) in self.lap_info.items():
+                ms=self.laps[n]
+                if ms and t-ms/1000<=p['start'] and p['start']+p['window']<=t+.01:
+                    valid.append(dict(p,clean_lap=n))
+                    seen.add(p['start'])
+                    break
         if not valid:return 'No aligned sections within clean laps. Repeat the run.'
         summary=dict(key=key,base=digest(self.base),name=self.path.name,med=med,spread=mad(times),passes=valid,gates=r['gates'])
         prev=self.comparison
         if prev.get('key')!=key or prev.get('base')==summary['base']:
             prev.clear();prev.update(summary)
             return f'A  ·  {med:.3f} s median  /  MAD {mad(times):.3f} s. Load {Path(self.altpath).name} and repeat.'
-        deltas=[];target=[]
-        lookup={}
-        for p in valid:lookup.setdefault((p['id'],p['end'],p['until']),[]).append(p)
-        for a in prev['passes']:
-            matches=[b for b in lookup.get((a['id'],a['end'],a['until']),[]) if compatible(a,b)]
-            if not matches:continue
-            diff=a['window']-statistics.median(b['window'] for b in matches)
-            deltas.append(diff)
-            if a['hits']:
-                target.append((diff,sum(bool(a['hits']&b['hits']) for b in matches)/len(matches)))
-        delta=prev['med']-med
-        spread=max(.05,1.5*prev['spread'],1.5*mad(times))
-        r['comparison']=f"A {prev['med']:.3f} s   B {med:.3f} s   gain {delta:+.3f} s   noise ±{spread:.3f} s   {len(deltas)} matched sections"
-        if len(deltas)<3:return 'Inconclusive. Repeat B under comparable conditions.'
-        if delta < -spread:msg='Revert to '+prev['name']+'. B lost time beyond normal variation.'
-        elif len(target)<2:return 'Inconclusive. Too few matched incidents to verify the change.'
-        else:
-            gain=statistics.median(x for x,y in target)
-            repeat=statistics.mean(y for x,y in target)
-            r['comparison']+=f'\nAffected sections  {gain:+.3f} s median gain   symptom repeated on {repeat:.0%} of matches'
-            if delta>spread and gain>.02 and repeat<.5:msg='Keep B. Lap time and affected sections improved.'
-            elif gain<-.05 and delta<=0:msg='Revert to '+prev['name']+'. Target sections worsened.'
-            else:return 'Inconclusive. Repeat B or return to A to check for rider drift.'
+        import coach
+        from performance import pace_signal,trial_signal
+        def sections(rows):
+            buckets={}
+            rear=(r.get('rubber') or ((None,None),(None,None)))[1][1]
+            for p in rows:
+                # Keep warm and cold passes apart even inside the 14°C tolerance.
+                temp=p['temp']
+                zone=None if not rear else ('unknown' if not 0<temp<250 else
+                    'cold' if temp<rear-5 else 'hot' if temp>rear+5 else 'in range')
+                group=(p['id'],p['end'],p['until'],p.get('brake'),zone)
+                buckets.setdefault(group,[]).append(p)
+            return buckets
+        before=sections(prev['passes'])
+        after=sections(valid)
+        # coach.match consumes each pass at most once, without consulting hits.
+        pairs=[pair for group,rows in before.items() if group in after
+               for pair in coach.match(rows,after[group])]
+        delta,spread,pace=pace_signal(prev['med'],med,prev['spread'],mad(times))
+        r['ab_status']='Early comparison'
+        r['comparison']=f"A {prev['med']:.3f} s   B {med:.3f} s   gain {delta:+.3f} s   noise ±{spread:.3f} s   {len(pairs)} matched sections"
+        def laps(rows):
+            return min(len({p.get('clean_lap') for p in side}) for side in zip(*rows)) if rows else 0
+        if laps(pairs)<3:return 'Inconclusive. Match sections across three clean laps per setup.'
+        r['ab_status']=pace
+        targets=[(a,b) for a,b in pairs if a['hits']]
+        if laps(targets)<2:return 'Inconclusive. Need affected sections on two different laps.'
+        gain=statistics.median(a['window']-b['window'] for a,b in targets)
+        old=sum(bool(a['hits']) for a,b in pairs)
+        new=sum(bool(b['hits']) for a,b in pairs)
+        r['comparison']+=f'\nAffected sections  {gain:+.3f} s median gain   flagged passes {old} → {new} of {len(pairs)}'
+        signal=trial_signal(pace,old,new)
+        if signal=='keep' and gain>.02:msg='Keep B. Lap time and affected sections improved.'
+        elif signal=='review':msg='Revert to '+prev['name']+'. Pace and flagged passes worsened.'
+        elif pace=='Within variation':return 'Within variation. Repeat B or return to A to check for rider drift.'
+        else:return 'Inconclusive. Pace and symptoms need a consistent result. Repeat B.'
         r['winner']='B' if msg.startswith('Keep') else 'A'
         prev.clear()
         return msg
@@ -373,6 +406,8 @@ class Recording:
         self.closed=True
         if self.auto and not self.base and not self.conflicting_bike:
             self.conflict=(self.lookup_status+'   ·   '+self.live_name if self.live_name else 'No setup name received. Check info = 1 in proxy_udp.ini.')
+        import benchmark
+        benchmark.close(self)
         r=self.session.report()
         r['limits']=self.session.limits
         if self.trial:
@@ -412,7 +447,7 @@ class Recording:
         return r
     def propose(self,r,refresh=False):
             from garage import trials
-            context=(self.model,self.track.casefold(),tuple(r['roads']),tuple(r.get('limits',())),self.reverse)
+            context=(self.model,self.track.casefold(),tuple(r['roads']),tuple(r.get('limits',())),self.reverse,r.get('rubber'))
             if not refresh:self.net.memory.blocked.clear()
             if not refresh and self.track and self.confirmed and self.reported_setup:
                 r['feedback']=self.net.memory.assess(context,self.base,r['episodes'])

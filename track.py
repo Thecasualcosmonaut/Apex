@@ -82,6 +82,9 @@ class Track(tk.Frame):
         super().__init__(parent,bg=BG)
         self.canvas=tk.Canvas(self,bg='#141b1c',highlightthickness=0,width=1,height=1,cursor='hand2')
         self.canvas.pack(side='left',fill='both',expand=True)
+        self.timer=tk.Button(self.canvas,text='Time a corner',command=self.time_corner,
+            bg=AQUA,fg=BG,font=(FONT,10,'bold'),relief='flat',padx=12,pady=6,cursor='hand2')
+        self.bench=[]
         side=tk.Frame(self,bg=PANEL,width=308)
         side.pack(side='right',fill='y',padx=(10,0));side.pack_propagate(False)
         def lab(pt,fg=INK,bold=False):
@@ -130,6 +133,7 @@ class Track(tk.Frame):
         else:self.bar.pack_forget()
         self.bar.set(a,b)
     def load(self,lines,events,advice,line=None,sections=None,points=None,trackname='',lap_count=0):
+        self.set_bench([])
         self.ready=False;self.trackname=trackname;self.all=False;self.freq=[];self.pos={}
         self.sections=sections or {};self.points=points or {};self.projected={};self.chosen=None
         self.line=line;self.lines=outline(lines);self.events=events;self.advice=advice;self.idx=0
@@ -381,3 +385,88 @@ class Track(tk.Frame):
                     c.create_rectangle(u,v,u+4,v+4,fill=INK if (i+j)%2 else BG,outline='')
         c.create_text(19,25,text=fit(c,self.trackname or 'Track',w-42,14,True),font=(FONT,14,'bold'),fill=INK,anchor='w')
         self.ready=True;self.marker()
+
+    def set_bench(self,parts):
+        if getattr(self,'timing_window',None) and self.timing_window.winfo_exists():
+            self.timing_window.destroy()
+        self.bench=parts
+        if any(p.get('splits') for p in parts):
+            self.timer.place(relx=1,x=-12,y=10,anchor='ne')
+        else:self.timer.place_forget()
+
+    def time_corner(self):
+        import benchmark
+        if getattr(self,'timing_window',None) and self.timing_window.winfo_exists():
+            self.timing_window.lift()
+            return
+        w=self.timing_window=tk.Toplevel(self)
+        w.title('Apex   /   Corner timing')
+        w.configure(bg=BG)
+        w.geometry('834x550')
+        w.minsize(660,420)
+        w.transient(self.winfo_toplevel())
+        title=tk.Label(w,bg=BG,fg=INK,font=(FONT,14,'bold'),anchor='w')
+        title.pack(fill='x',padx=20,pady=12)
+        table=tk.Listbox(w,bg=BG,fg=INK,font=('Consolas',10),relief='flat',height=5,
+                         highlightthickness=0,selectbackground=PANEL,selectforeground=AQUA)
+        table.pack(side='bottom',padx=18,pady=12,fill='x')
+        c=tk.Canvas(w,bg=PANEL,highlightthickness=0,cursor='crosshair')
+        c.pack(fill='both',expand=True,padx=16)
+        edges=dict.fromkeys((q[0],q[1]) for p in self.bench for q in p.get('splits',()))
+        gates=list(dict.fromkeys(g for pair in edges for g in pair))
+        xs,zs=zip(*[g[:2] for g in gates])
+        cx,cz=(min(xs)+max(xs))/2,(min(zs)+max(zs))/2
+        selected=[];points={};highlight=set()
+        view=[cx,cz,1.]
+        def scale():
+            return view[2]*min((c.winfo_width()-60)/max(1,max(xs)-min(xs)),
+                               (c.winfo_height()-60)/max(1,max(zs)-min(zs)))
+        def draw(event=None):
+            c.delete('all')
+            s=scale()
+            for g in gates:
+                points[g]=(c.winfo_width()/2+s*(g[0]-view[0]),c.winfo_height()/2-s*(g[1]-view[1]))
+            for a,b in edges:
+                c.create_line(*points[a],*points[b],fill=AQUA if (a,b) in highlight else DIV,width=5)
+            for g in gates+selected:
+                x,y=points[g]
+                color=MUTE if g not in selected else LIME if g==selected[0] else AQUA
+                size=4 if g not in selected else 8
+                c.create_oval(x-size,y-size,x+size,y+size,fill=color,outline=PANEL)
+                if g in selected:
+                    c.create_text(x,y-18,text='IN' if g==selected[0] else 'OUT',fill=color,font=(FONT,10,'bold'))
+        def refresh():
+            highlight.clear()
+            rows=benchmark.corner(self.bench,*selected,highlight=highlight) if len(selected)==2 else []
+            draw()
+            table.delete(0,'end')
+            if len(selected)<2:
+                title.configure(text='Select entry' if not selected else 'Select exit')
+                table.insert('end','Scroll to zoom around a gate.')
+                return
+            title.configure(text='Corner medians     ·     Select another entry to restart' if rows else 'No complete passes   ·   Choose an earlier entry')
+            if rows:table.insert('end',f'{"Setup":<24}{"Tires":<15}{"Passes":>6}{"Time":>10}{"Exit":>12}{"Spin":>10}')
+            for (name,tires,weather,*_),n,t,v,spin in rows:
+                label='/'.join(a or '?' for a,b in tires)
+                if len({row[0][2] for row in rows})>1:label+=f' W{weather}'
+                table.insert('end',f'{(name or "Unknown")[:24]:24}{label[:15]:15}{n:6d}{t:9.3f}s{v:7.1f} km/h{spin:9.2f}s')
+        def choose(e):
+            g=min(points,key=lambda g:hypot(points[g][0]-e.x,points[g][1]-e.y))
+            if hypot(points[g][0]-e.x,points[g][1]-e.y)>16:return
+            if len(selected)==2:selected.clear()
+            if g in selected:selected.clear()
+            else:selected.append(g)
+            refresh()
+        def zoom(e):
+            old=scale()
+            view[2]=min(12,max(1,view[2]*(1.4 if e.delta>0 or e.num==4 else 1/1.4)))
+            if view[2]==1:view[:2]=[cx,cz]
+            else:
+                view[0]+=(e.x-c.winfo_width()/2)*(1/old-1/scale())
+                view[1]-=(e.y-c.winfo_height()/2)*(1/old-1/scale())
+            draw()
+        c.bind('<Configure>',draw)
+        c.bind('<Button-1>',choose)
+        for ev in ('<MouseWheel>','<Button-4>','<Button-5>'):c.bind(ev,zoom)
+        w.bind('<Escape>',lambda e:w.destroy())
+        refresh()

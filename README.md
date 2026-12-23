@@ -1,47 +1,19 @@
-# Apex for GP Bikes
+# Apex 3.0 Preview 6
 
-Windows desktop telemetry and setup assistant · 3.0 Preview 2
+In Tune, ride through a corner repeatedly using checkpoint resets. Finish, then choose Track → Time a corner. Pick two dots in riding order. Scroll to zoom. The dots represent directional gates roughly 110 m apart. Leave room on both sides of the corner. Cross both gates above 36 km/h with no interruption. Results are descriptive medians by reported setup name, tire targets, weather and road. Save changes under distinct names. The most recent 3,000 splits per ride are available. Only explicitly saved sessions retain them.
 
-[Download the Windows x64 preview](windows/Apex-GPBikes-3.0-preview2.exe) · [SHA-256](SHA256SUMS)
+A/B needs three clean laps per side with matched sections and at least two laps with the original issue. Pace must clear the largest of 100 ms, 0.1% of slower median pace and 1.5 times the larger median absolute deviation. These are heuristic thresholds.
 
-## Ride
+Fork dive and shock squat use separate rolling neutral references. The thresholds scale with reported nominal travel at 55/120 front and 20/60 rear. Missing or implausible values fall back to 55 and 20 mm. These are experimental settings. Balance shows reference coverage for sustained braking and drive phases.
 
-1. In GP Bikes, enable the native proxy_udp64.dlo plugin with these proxy_udp.ini values. Restart the game after changing them.
+Additional checks use python test_compare6.py, python test306.py and python test306ui.py (requires a display).
 
-   ```ini
-   [params]
-   enable = 1
-   ip = 127.0.0.1:3001
-   info = 1
-   ```
+Based on Thecasualcosmonaut/Apex main 69e8d41. Run with Python 3.12 and Tk using python app.py. Enable GP Bikes proxy_udp.ini [params] enable = 1, info = 1 and ip = 127.0.0.1:3001. For a fresh Windows build run py -m PyInstaller --onefile --windowed --name Apex-GPBikes app.py with PyInstaller installed.
 
-2. Open Apex, start a run and check the live status. Only one receiver should use local UDP port 3001.
-3. Finish the run to review setup suggestions, inspect track hotspots and compare trends. Save a session explicitly to reopen it later.
+For offline compounds, open Tools → Load setup and select a BSB23 BMW .stp. Garage shows saved pressures and temperature targets without GP Bikes. Run python test304.py with a Tk display to check the offline views.
 
-## Setup changes
+Run python test303.py, python test302.py and python testcorners.py for synthetic checks. The UI test test302ui.py needs a display and ImageMagick import on Linux.
 
-Review the evidence before testing a suggestion. File export depends on verified bike-specific mappings. Other adjustments may require manual garage changes. Use a new versioned setup for each test. Keep the original for comparison.
+Apex reads the saved BSB23 BMW tire indices at 152 and 156 in a matched setup. Unsaved garage changes are invisible to UDP. Confirm tire swaps by saving and reloading before a new run. When no file is matched, BSB BMW setup names with F-SC1 R-SC0 or SC1-SC0 tags supply tire targets. In Tools → Run settings select chart values or enter numeric overrides for the next run. Missing compounds have no assumed target. The profile chart is specific to the rider's BSB tire set.
 
-## Development
-
-Run from the project root using Python 3.11 with Tk installed.
-
-```sh
-python app.py
-```
-
-Run the synthetic checks without GP Bikes.
-
-```sh
-python testcorners.py
-python test300.py
-```
-
-To package a fresh Windows executable with PyInstaller on Windows, run the following commands.
-
-```powershell
-py -m pip install pyinstaller
-py -m PyInstaller --onefile --windowed --name Apex-GPBikes app.py
-```
-
-The bundled preview is an existing build. A local rebuild may differ.
+Use Tune for checkpoints. Stage in first, hold throttle before release and reach at least 60 km/h. Repeated starts display 1–60 km/h, observed RPM grouped to 250, first gear slip and lift. Trends includes 1–100 km/h. Repeated resets separate ride summaries. Index, detailed map and setup recommendations apply to the current ride. A/B retains strict single-outing identity checks.

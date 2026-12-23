@@ -142,6 +142,7 @@ class Course:
         self.reset()
     def cell(self,x,z):return (int(x//30),int(z//30))
     def reset(self):
+        self.serial=getattr(self,"serial",0)+1
         self.cur=None; self.last=None;self.distance=0
     def update(self,f,dt,phase):
         speed=hypot(f.vx,f.vz)
@@ -164,7 +165,7 @@ class Course:
                         lateral=abs((x-gx)*az-(z-gz)*ax)
                         before=(self.last[0]-gx)*ax+(self.last[1]-gz)*az
                         now=(x-gx)*ax+(z-gz)*az
-                        if lateral<13 and before<0<=now:
+                        if lateral<13 and (before<0<=now or (before==0 and now>0 and self.cur is None)):
                             candidate.append((k,f.time-dt*now/(now-before)))
         self.last=(x,z)
         if len(candidate)>1:self.reset();return
@@ -184,7 +185,7 @@ class Course:
             self.cur.update(end=k,elapsed=t-self.cur['start'],gain=f.speed-self.cur['v'])
             self.passes.append(self.cur)
         self.distance=0
-        self.cur=dict(id=k,start=t,gear=f.gear,v=f.speed,lean=f.lean,request=f.request,
+        self.cur=dict(id=k,start=t,serial=self.serial,wheelspin=0.,gear=f.gear,v=f.speed,lean=f.lean,request=f.request,
           temp=f.rear_mid,fuel=f.fuel,weather=f.weather,track_temp=f.track_temp,
           phases={phase},hits=set(),conflicts=set(),brake=False)
     def summarize(self):
@@ -274,11 +275,14 @@ class Surface:
         self.active={}
         self.dampers=[Damper(True),Damper(False)]
         self.buckets=defaultdict(lambda:deque(maxlen=60))
+        self.refs=[None,None]
+        self.coverage=[[0,0],[0,0]]
         self.fork_hist=Counter();self.shock_hist=Counter()
         self.full=[None,None]
         self.reset()
     def reset(self):
         for i in list(self.active):self.close(i)
+        self.exposure=[[0.,0.],[0.,0.]]
         self.course.reset()
         self.segments.split()
         self.anchor=None
@@ -290,7 +294,7 @@ class Surface:
     def close(self,i):
         e=self.active.pop(i)
         duration=e['end']-e['start']
-        if duration<({17:.35,29:.04,30:.5,22:.06,23:.06,24:.45,25:.45,26:1.2}.get(i,.13999)):return
+        if duration+1e-8<({17:.35,29:.04,30:.5,22:.06,23:.06,24:.45,25:.45,26:1.2}.get(i,.13999)):return
         e.update(duration=duration,issue=ISSUES[i],index=i)
         sector=e.pop('sector')
         if sector is not None:
@@ -359,12 +363,31 @@ class Surface:
         fork,shock=self.limits
         if f.front_contact==0:self.full[0]=max(self.full[0] or 0,f.fork_mm)
         if f.rear_contact==0:self.full[1]=max(self.full[1] or 0,f.shock_mm)
-        if brake<.05 and abs(f.lean)<15 and both:self.fork_hist[round(f.fork_mm)]+=dt
-        ref=self.fork_hist.most_common(1)[0][0] if self.fork_hist else None
-        episode=self.segments.feed(f,dt,a,b,slip,ref)
+        if both and max(brake,f.rear_brake)<.1 and f.request<.25 and abs(f.az)<.16 and abs(f.lean)<12:
+            for j,(hist,value,rate) in enumerate(((self.fork_hist,f.fork_mm,a),(self.shock_hist,f.shock_mm,b))):
+                if abs(rate)>=20 or not 0<value<1500:continue
+                hist[round(value)]+=dt
+                center=hist.most_common(1)[0][0]
+                band=range(center-2,center+3)
+                weight=sum(hist[k] for k in band)
+                if weight>=.5-1e-8:self.refs[j]=sum(k*hist[k] for k in band)/weight
+        ref,refrear=self.refs
+        front_stroke,rear_stroke=f.travel or (0,0)
+        dive=55*front_stroke/120 if front_stroke and 70<=front_stroke<=200 else 55
+        squat=20*rear_stroke/60 if rear_stroke and 25<=rear_stroke<=120 else 20
+        braking=both and brake>.45 and name=='Braking'
+        driving=both and drive and f.request>.65 and abs(b)<15 and abs(f.lean)<25
+        # Count distinct sustained windows with and without an axle reference.
+        for j,(eligible,dwell) in enumerate(((braking,.35),(driving,.5))):
+            for col,valid in enumerate((eligible,eligible and self.refs[j] is not None)):
+                prev=self.exposure[j][col]
+                self.exposure[j][col]=prev+dt if valid else 0.
+                if prev<dwell-1e-8<=self.exposure[j][col]:self.coverage[j][col]+=1
+        episode=self.segments.feed(f,dt,a,b,slip,ref,refrear)
         flags={}
         if both and drive and slip>.115 and .89<front<1.12:
             i=12 if t-self.shift<.32 else 16 if t-self.bump<.32 else 15 if t-self.snap<.32 else 0
+            if self.course.cur:self.course.cur["wheelspin"]+=dt
             flags[i]=(100*slip,'% slip')
         if drive and not f.front_contact and f.rear_contact:flags[2]=(abs(f.pitch),'° pitch')
         if f.request<.06 and f.front_contact and brake>.1:
@@ -376,16 +399,12 @@ class Surface:
         if brake>.45 and both:
             if fork is not None and f.fork_mm<=fork:flags[4]=(fork-f.fork_mm,' mm inside limit')
             elif name=='Brake onset' and a< -130:flags[11]=(-a,' mm/s')
-            elif ref and ref-f.fork_mm>55 and name=='Braking':flags[17]=(ref-f.fork_mm,' mm dive')
+            elif ref and ref-f.fork_mm>dive and name=='Braking':flags[17]=(ref-f.fork_mm,' mm dive')
         if both and drive and shock is not None and f.shock_mm<=shock:
             if b< -80:flags[29]=(-b,' mm/s')
             else:flags[5]=(shock-f.shock_mm,' mm inside limit')
-        if both and max(brake,f.rear_brake,f.request)<.1 and abs(f.lean)<10 and abs(b)<15:
-            self.shock_hist[round(f.shock_mm)]+=dt
-        if both and drive and f.request>.65 and abs(b)<15 and abs(f.lean)<25 and self.shock_hist and 5 not in flags:
-            refrear=self.shock_hist.most_common(1)[0][0]
-            if self.shock_hist[refrear]>.5 and refrear-f.shock_mm>20:
-                flags[30]=(refrear-f.shock_mm,' mm squat')
+        if driving and refrear and 5 not in flags and 29 not in flags:
+            if refrear-f.shock_mm>squat:flags[30]=(refrear-f.shock_mm,' mm squat')
         if both and f.speed>30 and abs(f.lean)<12 and abs(f.rollrate)<20:
             if abs(f.steer)>.7 and (not self.steering or self.steering[-1][1]*f.steer<0):
                 self.steering.append((t,f.steer))
@@ -416,6 +435,7 @@ class Surface:
                 self.active[i]=dict(episode=episode["start"],limit=fork if i==4 else shock if i==5 else None,position=f.pos,dist=dist,seg=seg,point=(f.x,f.z),heading=(f.vx/f.speed,f.vz/f.speed),tread=(median((f.front_left,f.front_mid,f.front_right)),median((f.rear_left,f.rear_mid,f.rear_right))),start=t,phase=name,sector=self.course.cur,peak=v,unit=unit,
                     lean=f.lean,gear=f.gear,requested=f.request,delivered=f.throttle,shift=t-self.shift<.4,
                     shock_impact=t-self.shock_impact<.32,bump=t-self.bump<.32,swap=t-self.swap<.3,eb_active=bool(f.ecu&2),calibrated=known)
+            if i in (17,30):self.active[i].setdefault("trigger",dive if i==17 else squat)
             e=self.active[i];e['peak']=max(e['peak'],v);e['end']=t+dt
         self.old=f
     def report(self):

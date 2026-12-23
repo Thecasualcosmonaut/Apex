@@ -36,10 +36,22 @@ def value(name,k):
     if k>hi:return 'outside profile'
     v=zero+k*scale
     return (f'{v:.2f}' if unit in ('bar','N/mm') else f'{v:g}')+(' '+unit if unit else '')
+def tire_rows(data):
+    from benchmark import file_tires,CHART
+    names=file_tires(data)
+    if names is None:return ['~No tire mapping for this setup.']
+    rows=[]
+    for i,(end,name) in enumerate(zip(('Front','Rear'),names)):
+        pressure=value(end+' pressure',raw(data,end+' pressure'))
+        target=f'{name}    ·    {CHART[i][name]} °C target' if name else 'Unknown compound'
+        rows.append(f'{end}    {target}    ·    {pressure}')
+    return rows
+
 def overview(b,model):
     if model!=supported:return ['#'+model,'Manual trials only. No confirmed file layout for this bike.']
     out=['#BSB23   /   BMW M 1000 RR','~Selected file · values shown in garage units. A trial always starts from this file.']
-    for title,keys in [('Fork',['Left spring','Right spring','Front compression','Front rebound','Front preload','Front oil']),('Shock',['Rear spring','Rear low-speed compression','Rear high-speed compression','Rear rebound','Rear preload']),('Controls',['Engine braking','Steering damper']),('General',['Front pressure','Rear pressure','Fuel']),('Geometry  /  estimated from file layout',['Rake angle','Steer offset','Fork offset','Fork height','Rear ride height','Swingarm length index','Rod length']),('Launch control',['Launch RPM','Launch disable gear'])]:
+    out+=['*Tires']+tire_rows(b)
+    for title,keys in [('Fork',['Left spring','Right spring','Front compression','Front rebound','Front preload','Front oil']),('Shock',['Rear spring','Rear low-speed compression','Rear high-speed compression','Rear rebound','Rear preload']),('Controls',['Engine braking','Steering damper']),('General',['Fuel']),('Geometry  /  estimated from file layout',['Rake angle','Steer offset','Fork offset','Fork height','Rear ride height','Swingarm length index','Rod length']),('Launch control',['Launch RPM','Launch disable gear'])]:
         out.append('*'+title)
         for key in keys:out.append(key+'     '+value(key,raw(b,key)))
     out+=['~Compression and rebound count from closed. Fewer clicks or turns give more damping.','~Brake hardware, gear ratios and other unverified settings are preserved.']
@@ -163,7 +175,7 @@ def evidence(report,scope=None):
         metric=measure(i,events)
         if not metric:continue
         candidates.append(dict(metric=metric,event_ids={e['start'] for e in events},issue=i,phase=peak['phase'],gate=peak.get('gate'),affected=n,
-            confounded=0,score=n+min(dt,5)/10,incident=True,duration=dt,
+            confounded=0,score=.001,incident=True,duration=dt,
             eb=report.get('live_eb'),example=peak.get('when',''),auto=n>=2 and i not in (0,2,16)))
         refine(candidates[-1],events,report['episodes'])
     # An unresolved mix of opposite symptoms is not a direction.
@@ -218,5 +230,7 @@ def measure(i,events):
       29:('shock compression at limit',' mm/s','80 mm/s'),30:('rear squat',' mm','20 mm')}
     if i not in rules:return ''
     name,unit,threshold=rules[i]
+    if i in (17,30) and events and all('trigger' in e for e in events):
+        threshold=f"{median(e['trigger'] for e in events):.1f} mm"
     if i in (8,9):kind='Median' if n>1 else 'Measured'
     return f'{kind} {name} {peak:.2f}{unit}   /   trigger {threshold}'

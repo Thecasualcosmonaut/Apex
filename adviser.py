@@ -29,25 +29,8 @@ class Samples:
         if self.last is None or abs(self.last-f.time)>.01:
             self.launch=None;self.prior=0
         self.last=f.time+dt
-        if f.speed<2 and f.gear==1 and f.request>.35 and f.clutch>.3:
-            if not self.launch or self.launch['moving']:
-                self.launch=dict(moving=False,spin=0.,lift=0.,at=0.,rpm=0,second=0.)
-            self.launch['rpm']=max(self.launch['rpm'],f.rpm)
-            self.launch['at']=f.time
-        a=self.launch
-        if a:
-            elapsed=f.time-a['at']
-            if f.speed>3:a['moving']=True
-            if elapsed>6 or f.gear>=3 or f.speed>45:
-                if a['moving'] and f.speed>=15:
-                    self.starts.append(a);self.starts=self.starts[-30:]
-                self.launch=None
-            elif a['moving'] and f.speed>6 and f.request>.45 and f.rear_contact:
-                slip=f.rear_speed>1.18*f.speed
-                if f.gear==1:
-                    if slip:a['spin']+=dt
-                    if not f.front_contact:a['lift']+=dt
-                if f.gear==2 and (slip or not f.front_contact):a['second']+=dt
+        from benchmark import take
+        take(self,f,dt)
         if f.speed<15 or f.gear<1 or not min(f.front_contact,f.rear_contact)>0:return
         if f.request>.94 and f.throttle>.85 and f.clutch<.08 and abs(f.lean)<12 and abs(f.rear_speed/f.speed-1)<.06 and limit>0:
             if f.rpm>=.985*limit:self.limiter[f.gear]+=dt
@@ -69,7 +52,11 @@ def collect(rec,r):
         used=v['fuel']-mark['fuel']
         if not v['reason'] and .01<used<10 and abs(v['end']-v['time']-prev['time'])<1:fuel.append(used)
         prev=mark
-    r['observations']=dict(launch=obs.starts,limit=dict(obs.limiter),drop=dict(obs.shifts),
+    import benchmark
+    r['rides']=list(getattr(rec,'parts',[]))
+    buckets=benchmark.groups(r['rides'])
+    latest=next((rows for k,rows in buckets if obs.starts and obs.starts[-1] in rows),[])
+    r['observations']=dict(launch=latest,limit=dict(obs.limiter),drop=dict(obs.shifts),
         ribs=[(sum(h.values()),percentile(h)) for h in obs.ribs],burn=fuel,planned=getattr(rec,'planned',0))
 
 def hypotheses(rec,r,base):
@@ -156,7 +143,7 @@ def hypotheses(rec,r,base):
     launches=obs.get('launch',[])
     for name,k in [('Launch RPM','spin'),('Launch disable gear','second')]:
         bad=sum((max(a['spin'],a['lift']) if k=='spin' else a[k])>=.2 for a in launches)
-        if bad>=2:
+        if bad>=2 and bad*2>=len(launches):
             add(name,-1 if k=='spin' else 1,f"{bad}/{len(launches)} starts with slip or lift in "+('first' if k=='spin' else 'second'),'Use only with launch control enabled. Compare repeated standing starts.','Launch',3)
     for gear in range(1,7):
         t=obs.get('limit',{}).get(gear,0);drop=obs.get('drop',{}).get(gear,0)

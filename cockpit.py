@@ -106,6 +106,13 @@ class Panel(tk.Canvas):
         self.text(pad,mid*.52,'Ready to ride.' if not active else 'Bike connected.',29 if w>860 else 24,INK,True)
         if a.path or a.sock:
             self.text(pad,mid*.77,fit(self,a.file.cget('text') if active or a.path else 'Waiting for GP Bikes',w*.49,11),11,MUTE)
+        if a.manual and not active:
+            from benchmark import file_tires,CHART
+            names=file_tires(a.manual[1])
+            if names:
+                for i,(end,name) in enumerate(zip(('Front','Rear'),names)):
+                    desc=f'{name}   ·   {CHART[i][name]} °C target' if name else 'Unknown compound'
+                    self.text(pad,mid*.77+34+i*24,end+'    '+desc,10,AQUA)
         self.rule(pad,h-81,w-2*pad)
         self.text(pad,h-42,'Open session   ›',11,AQUA,True)
         self.text(w-pad,h-42,'Load setup   ›',11,MUTE,True,'e')
@@ -122,7 +129,8 @@ class Panel(tk.Canvas):
         else:
             self.text(split/2,h*.45,'Waiting for movement' if f else 'Waiting for GP Bikes',15,INK,True,'center')
 
-        self.text(23,h-24,f'{s.moving:.0f} s on road    ·    2 s delay',9,MUTE)
+        runs=[item for part in a.rec.parts for item in part['starts']]+road.samples.starts
+        self.text(23,h-24,(f"{len(runs)} starts   ·   Last to 60 km/h   {runs[-1]['t60']:.3f} s   ·   {runs[-1]['rpm']:,} rpm" if runs else f'{s.moving:.0f} s on road    ·    2 s delay'),9,AQUA if runs else MUTE)
         rows=getattr(a,'lap_audit',[])
         clean=[v for v in rows if not v['reason']]
         m=s.timing.marks[-1] if s.timing.marks else None
@@ -141,6 +149,8 @@ class Panel(tk.Canvas):
             self.create_rectangle(x,at+13,x+rhs,at+17,fill=DIV,outline='')
             self.create_rectangle(x,at+13,x+rhs*max(0,min(1,value)),at+17,fill=color,outline='')
         if h>339:
+            from benchmark import tires
+            specs=tires(a.rec)
             targets=targets_for(a.rec)
             self.rule(x,249,rhs)
             self.text(x,274,'TREAD TEMPERATURE',9,MUTE,True)
@@ -148,7 +158,7 @@ class Panel(tk.Canvas):
                 temp=median((f.front_left,f.front_mid,f.front_right) if not i else (f.rear_left,f.rear_mid,f.rear_right)) if f and a.current else 0
                 t=targets[i];text='—' if not temp else f'{temp:.0f} °C'
                 if t and temp:text+= '    '+('cold' if temp<t-5 else 'hot' if temp>t+5 else 'in range')
-                self.text(x,301+i*26,n,10,INK)
+                self.text(x,301+i*26,n+'  '+(specs[i][0] or '?'),10,INK)
                 self.text(w-24,301+i*26,text,10,(LIME if abs(temp-t)<=5 else AMBER) if t and temp else MUTE,True,'e')
         if h>418:
             self.rule(x,h-65,rhs)
@@ -180,6 +190,37 @@ class Panel(tk.Canvas):
         span=w-right-2*pad
         bottom=h-1
         card(0,0,w,top-12)
+        rides=r.get('rides',[])
+        attempts=[s for part in rides for s in part['starts']]
+        if len(attempts)>=2 and not laps:
+            import benchmark
+            from statistics import median
+            groups=benchmark.groups(rides)
+            text(pad,27,'LAUNCH BENCHMARK',w-2*pad,10,AQUA,True)
+            text(pad,top*.53,f"{len(attempts)} starts",w*.5,21,INK,True)
+            text(pad,top-25,"1 → 60 km/h   ·   observed RPM",w-2*pad,10,MUTE)
+            text(w-pad,top*.5,'All attempts   ›',180,10,LIME,True,'e')
+            area(0,0,w,top-12,lambda:a.display('Trends'))
+            card(0,top,w,h-48)
+            cols=(pad,int(w*.32),int(w*.54),int(w*.69),int(w*.84))
+            for j,title in enumerate(('RPM  /  STARTS','MEDIAN','BEST','SLIP','LIFT')):
+                text(cols[j],top+26,title,w*.17,9,MUTE,True)
+            count=max(1,int((h-top-98)/66))
+            longest=max(median(v['t60'] for v in rows) for _,rows in groups)
+            for i,(key,rows) in enumerate(groups[-count:]):
+                y=top+64+i*66
+                mid=median(v['t60'] for v in rows)
+                text(pad,y,f"{key[-1]:,}    × {len(rows)}",cols[1]-pad*2,13,INK,True)
+                text(pad,y+21,key[-2] or 'Unnamed setup',cols[1]-pad*2,9,MUTE)
+                for j,v in enumerate((mid,min(v['t60'] for v in rows),median(v['spin60'] for v in rows),median(v['lift60'] for v in rows)),1):
+                    text(cols[j],y,f"{v:.3f} s" if j<=2 else f"{v:.2f} s",w*.145,12 if j==1 else 10,INK if j<3 else MUTE,True)
+                card(cols[1],y+18,w-pad,y+22,DIV)
+                card(cols[1],y+18,cols[1]+(w-pad-cols[1])*mid/max(longest,.001),y+22,AQUA if len(rows)<3 else LIME)
+            area(0,top,w,h-48,lambda:a.display('Trends'))
+            text(pad,h-23,'First-gear slip and lift to 60 km/h    ·    Trends for 100 km/h and individual starts',w-2*pad-106,9,MUTE)
+            text(w-pad,h-23,'Analysis  ›',100,9,AQUA,True,'e')
+            area(0,h-48,w,h,self.evidence)
+            return
         # No score placeholder when a run has no qualifying observations.
         score=r.get('index') if r.get('moving_s',0)>0 else None
         label='Setup index'
@@ -212,6 +253,18 @@ class Panel(tk.Canvas):
                 card(bx,by-size,bx+width-gap,by,LIME if v==min(laps) else '#536463')
         elif laps:
             text(w-pad,top*.51,'L'+str(next(v['number'] for v in r['audit'] if not v['reason'] and v['time']==min(laps))),85,12,MUTE,True,'e')
+        rides=r.get('rides',[])
+        runs=[s for ride in rides for s in ride['starts']]
+        if runs or len(rides)>1:
+            card(right,0,w,top-12)
+            text(x,24,'Launch benchmark' if runs else 'Separate rides',span,10,MUTE,True)
+            if runs:
+                best=min(runs,key=lambda s:s['t60'])
+                text(x,top*.51,f"{best['t60']:.3f} s   ·   {best['rpm']:,} rpm",span,16,INK,True)
+                text(x,top-26,f"Best to 60 km/h    ·    {len(runs)} starts    ›",span,10,AQUA)
+            else:
+                text(x,top*.51,f"{len(rides)} rides",span,17,INK,True)
+                text(x,top-26,"Latest ride shown    ·    Compare   ›",span,10,AQUA)
         area(0,0,w,top-12,lambda:a.display('Trends'))
         card(0,top,left,bottom)
         text(pad,top+29,rec.track or 'Track',left-2*pad,15,INK,True)
@@ -237,6 +290,8 @@ class Panel(tk.Canvas):
         tires=r.get('balance',{}).get('tires',[])
         for j,(n,state,detail,share) in enumerate(tires):
             xx=pad+j*(left-2*pad)/2
+            spec=r.get('rubber',())[j][0] if r.get('rubber') else ''
+            if spec:n=spec
             ok=state=='Reached'
             tint=LIME if ok else AMBER if state in ('Below','Above') else MUTE
             self.create_oval(xx,h-27,xx+7,h-20,fill=tint,outline='')

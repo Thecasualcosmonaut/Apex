@@ -25,29 +25,31 @@ class Monitor:
         for hist,v in zip(row,(f.pitchrel,f.fork_mm,f.shock_mm)):hist[round(v,1)]+=dt
 
 def targets_for(rec):
-    from engine import BMW_ID,bike_key
-    m=rec.session.selected.monitor
-    defaults=[95,115] if bike_key(rec.model)==bike_key(BMW_ID) else [None,None]
-    targets=[x or d for x,d in zip(rec.targets or [None,None],defaults)]
-    return targets
+    from benchmark import tires
+    return [temp for _,temp in tires(rec)]
 
 def tires_for(rec):
     targets=targets_for(rec)
-    m=rec.session.selected.monitor
+    road=rec.session.selected
+    return tire_stats(targets,road.monitor.heat,road.profile.ranges)
+
+def tire_stats(targets,heat,ranges):
     tires=[]
-    for name,h,t in zip(('Front','Rear'),m.heat,targets):
+    for name,h,t in zip(('Front','Rear'),heat,targets):
         total=sum(h.values())
         if not total:tires.append((name,'No tread data','',None));continue
         peak=max(h)
         if not t:tires.append((name,'Target unset',f'Peak {peak} °C',None));continue
         at=sum(s for x,s in h.items() if abs(x-t)<=5)
-        warm=rec.session.selected.profile.heat[len(tires)][3] is not None
+        bank=ranges[len(tires)]
+        warm=bank.get(t,bank[None])[3] is not None
         state='Reached' if warm else 'Briefly in range' if at else 'Below' if peak<t-5 else 'Above' if min(h)>t+5 else 'No sustained contact'
         tires.append((name,state,f'{t:g} ±5 °C   ·   peak {peak} °C   ·   {at:.1f} s in range',at/total))
     return tires
 def attach(rec,r):
     from performance import audit
     tires=tires_for(rec)
+    r['coverage']=rec.session.selected.coverage
     m=rec.session.selected.monitor
     laps=[x['time'] for x in audit(rec.session) if not x['reason']]
     pace=median(laps) if laps else None
@@ -59,7 +61,12 @@ def attach(rec,r):
         habits.append((sum(not flags.intersection(x['hits']) for x in rows),len(rows)))
     mem=rec.net.memory
     weather=rec.session.prev.weather if rec.session.prev else None
-    key=(rec.model.casefold(),rec.track.casefold(),tuple(r['roads']),weather)
+    from benchmark import tires as specs
+    r['rubber']=specs(rec)
+    if rec.auto and not rec.base:
+        profile=rec.session.selected.profile
+        r['pending_heat']=(m.heat,profile.ranges,profile.zones,rec.compounds,rec.targets)
+    key=(rec.model.casefold(),rec.track.casefold(),tuple(r['roads']),weather,r['rubber'])
     history=[x for x in getattr(mem,'history',[]) if x['key']==key] if rec.track and rec.model else []
     sag=rec.sag
     refs=[next((x['sag'][i] for x in history if x['sag'][i] is not None),None) for i in range(2)]
@@ -70,6 +77,16 @@ def attach(rec,r):
         lengths=[percentile(hist,.05) for hist in m.stroke])
     if rec.confirmed and rec.track and not rec.conflicting_bike and r['moving_s']>=5 and r['roads'] and (rec.session.roads or max(rec.session.distance.values(),default=0)>=.8*sum(rec.session.distance.values())):
         mem.history=(getattr(mem,'history',[])+[cur])[-24:]
+
+def matched_tires(rec,r):
+    import benchmark,coach
+    if 'pending_heat' not in r:return
+    heat,ranges,zones,rec.compounds,rec.targets=r.pop('pending_heat')
+    r['rubber']=benchmark.tires(rec)
+    targets=targets_for(rec)
+    r['balance'].update(targets=targets,tires=tire_stats(targets,heat,ranges))
+    r['coach']['thermal']=coach.thermal_lines(r,ranges,zones)
+    if r.get('rides'):r['rides'][-1]['tires']=r['rubber']
 
 def tireline(r):
     if 'balance' not in r:return ''
@@ -82,6 +99,8 @@ def pages(r):
     if not b:return ['#Earlier session','Record a new run for chassis and tire measurements.']+r.get('context',[]),[]
     cur=b['cur'];hist=b['history']
     lines=['#Tire temperature']
+    for end,(name,temp) in zip(('Front','Rear'),r.get('rubber',())):
+        lines.append('~'+end+'   ·   '+(f'{name}   {temp:g} °C' if temp else 'Unknown compound   ·   Set in Run settings'))
     for n,state,detail,share in b['tires']:
         lines.append('*'+n+'   ·   '+state+'     '+detail)
         if share is not None:lines.append(['share',share,'Time in range'])
@@ -92,6 +111,8 @@ def pages(r):
             if v is not None:lines.append(f'{n}    {v:g} mm   ·   '+('First measurement' if d is None else f'{d:+.1f} mm vs reference'))
     if any(d is not None and abs(d)>=2 for d in b['sag_delta']):lines.append('*Sag changed by at least 2 mm. Recheck preload before testing spring changes.')
     if any(f.get('pair') or f['issue'] in (17,30) for f,t,v in r.get('trials',[])):lines.append('*Recheck both sag values with the rider after changing springs or preload.')
+    for label,(total,ready) in zip(('Fork under braking','Shock under power'),r.get('coverage',())):
+        if total:lines.append(f'~{label}    {ready}/{total} phases with a neutral reference')
     lines+=['#Chassis   /   steady straights']
     bandrows=cur['bands']
     if bandrows:

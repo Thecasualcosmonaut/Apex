@@ -66,20 +66,35 @@ def exposure(session,rows,live):
     # Ten neutral seconds soften the influence of short early transients.
     return .1*affected/(moving+10),moving,affected
 
+def pace_signal(old,new,old_mad,new_mad):
+    """Symmetric practical threshold for median lap pace, independent of index penalties."""
+    noise=max(.1,.001*max(old,new),1.5*max(old_mad,new_mad))
+    gain=old-new
+    return gain,noise,'Within variation' if abs(gain)<=noise else ('Improved' if gain>0 else 'Worse')
+
+def trial_signal(pace,old,new):
+    # A direction requires support from both pace and the measured symptom.
+    if old>0 and new<=.8*old and pace=='Improved':return 'keep'
+    if old>0 and new>=1.2*old and pace=='Worse':return 'review'
+    return 'retest'
+
 def trial_check(r,last,current,noise):
     # A reduction relative to one file cannot be combined with pace from another.
     if not r.get('trialbase') or r['trialbase']!=last.get('digest') or not r.get('chart'):return
     if min(last['n'],current['n'])<3 or not last.get('pace'):return
     _,old,new=r['chart']
+    if old<=0:return
     delta=current['pace']-last['pace']
+    pace='Within variation' if abs(delta)<=noise else ('Improved' if delta<0 else 'Worse')
+    signal=trial_signal(pace,old,new)
     reason=f"Median lap {delta:+.3f} s vs {last['name']}    ·    Symptom time {old:.1%} → {new:.1%}"
     if new<=.8*old and delta>noise:
         r['decision']=['Retest   ·   Fewer symptoms, slower laps',reason,'Repeat the previous setup at similar fuel before making another change.']
     elif new>=1.2*old and delta< -noise:
         r['decision']=['Retest   ·   Faster laps, more symptoms',reason,'Compare the same corners before keeping this setup.']
-    elif new<=.8*old and delta< -noise:
+    elif signal=='keep':
         r['decision']=['Promising   ·   Faster laps, fewer symptoms',reason,'Repeat this pace to confirm the gain.']
-    elif new>=1.2*old and delta>noise:
+    elif signal=='review':
         r['decision']=['Recheck the previous setup',reason,'Pace and symptom time both worsened.']
     elif new<=.8*old:
         r['decision']=['Fewer symptoms   ·   Pace within variation',reason,'Repeat under similar conditions to check pace.']
@@ -114,7 +129,8 @@ class Index:
         temps=[x['temp'] for x in laps]
         temp=median(temps) if all(t is not None and isfinite(t) for t in temps) else None
         fuel=median(x['fuel'] for x in laps)
-        key=(rec.model,rec.track,tuple(r['roads']),next(iter(weather),None))
+        from benchmark import tires
+        key=(rec.model,rec.track,tuple(r['roads']),next(iter(weather),None),tires(rec))
         base=self.base if self.base and self.base['key'][:2]==key[:2] else None
         if base and (base.get('format')!=3 or base['n']<3):
             base=None
@@ -123,7 +139,7 @@ class Index:
         if len(weather)>1 or (base and any(
             ref['key']!=key or abs(ref['fuel']-fuel)>4 or (temp is None)!=(ref['temp'] is None)
             or (temp is not None and abs(ref['temp']-temp)>6) for ref in (base,self.last,self.best))):
-            return result(100*pace/cost,'Conditions differ',summary,'~Run only. Check weather, road, fuel and track temperature.')
+            return result(100*pace/cost,'Conditions differ',summary,'~Run only. Check tires, weather, road, fuel and track temperature.')
         name=rec.live_name if rec.conflict or rec.path is None else rec.path.name
         from hashlib import sha256
         fingerprint=sha256(rec.base).hexdigest() if rec.base and not rec.conflict else None
@@ -135,12 +151,15 @@ class Index:
             line='Reference set at 100.' if verdict=='Baseline' else 'Three clean laps set the reference when the run ends.'
             best=entry
         else:
-            gain=self.last['cost']-cost
-            noise=max(.1,.001*pace,1.5*max(scatter,self.last['spread']))
+            gain,noise,verdict=pace_signal(self.last['pace'],pace,self.last['spread'],scatter)
             if not live:trial_check(r,self.last,entry,noise)
-            verdict='Within variation' if abs(gain)<=noise else ('Improved' if gain>0 else 'Worse')
             if min(n,self.last['n'])<3:verdict='Early comparison'
-            line=f"vs {self.last['name']}   {gain:+.3f} s adjusted gain   /   threshold ±{noise:.3f} s"
+            if r.get('ab_status'):
+                # A retry can follow an inconclusive B. The explicit A remains
+                # the pace reference instead of the last attempted B.
+                verdict=r['ab_status']
+            line=f"vs {self.last['name']}   {gain:+.3f} s median pace gain   /   threshold ±{noise:.3f} s"
+            if r.get('ab_status'):line=r['comparison'].splitlines()[0]
             best=min(self.best,entry,key=lambda e:e['cost'])
         if not live:
             import coach
