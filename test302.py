@@ -16,11 +16,12 @@ def tire(name,pair=None):
   r.add(f._replace(setup=name,time=i*.02,speed=35,vz=35,z=.7*i,front_speed=35,rear_speed=35))
  x=r.finish()
  return x['balance']['tires'][1][1],x['balance']['targets']
-assert tire('F-SC1 R-SCX.stp')==('Below',[95,115])
-assert tire('SC1-SCO.stp')==('Reached',[95,110])
-assert tire('demo.stp')==('Target unset',[None,None])
-assert tire('demo.stp',['SC1','SC0'])==('Reached',[95,110])
-print('108 C rear test: SCX below, SC0 in range, untagged unknown')
+if __name__=="__main__":
+ assert tire('F-SC1 R-SCX.stp')==('Below',[95,115])
+ assert tire('SC1-SCO.stp')==('Reached',[95,110])
+ assert tire('demo.stp')==('Target unset',[None,None])
+ assert tire('demo.stp',['SC1','SC0'])==('Reached',[95,110])
+ print('108 C rear test: SCX below, SC0 in range, untagged unknown')
 def launch(r,rpm,run,base=0,crash=False,road=1,setup='demo.stp',acc=10):
  z=0
  for i in range(196):
